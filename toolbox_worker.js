@@ -36,7 +36,9 @@ function qs(u) {
 function b64decodeText(s) {
   const bin = atob(s.replace(/\s+/g, ""));
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(bytes);
+  // ignoreBOM is spelled out on purpose: the Cloudflare dashboard editor's
+  // type checker rejects { fatal } alone with TS2345 (the runtime does not).
+    return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(bytes);
 }
 
 // base64 decode tolerant of url-safe alphabet and missing padding
