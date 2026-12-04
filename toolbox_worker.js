@@ -594,8 +594,19 @@ export default {
     const format = pickFormat(url, request);
     const meta = FORMAT_META[format];
     const cache = caches.default;
-    // last-good cache is kept per format so formats never serve each other
-    const cacheKey = new Request(url.origin + "/__last_good_v3_" + format);
+    // last-good cache is kept per format AND per effective parameter set,
+// so a fallback never serves a build made for different parameters
+// (e.g. different countries) than the ones requested.
+// change 2026-12-05: key now fingerprints the effective params (v4),
+// so a fallback only ever serves the same-parameter last-good build.
+const fpParts = [
+  "f=" + (url.searchParams.get("front") || env.FRONT_SUB || DEFAULT_FRONT_SUB),
+  "fl=" + (url.searchParams.get("front_limit") || env.FRONT_LIMIT || "60"),
+  "hl=" + (url.searchParams.get("home_limit") || env.HOME_LIMIT || "40"),
+  "cc=" + (url.searchParams.get("countries") || env.COUNTRIES || DEFAULT_COUNTRIES).trim().toUpperCase(),
+  "ech=" + (/^on$/i.test(String(env.ECH || "").trim()) ? "on" : "off"),
+    ];
+    const cacheKey = new Request(url.origin + "/__last_good_v4_" + format + "_" + b64encodeText(fpParts.join("|")).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_"));
     try {
       const frontSub = url.searchParams.get("front") || env.FRONT_SUB || DEFAULT_FRONT_SUB;
       const frontLimit = parseInt(url.searchParams.get("front_limit") || env.FRONT_LIMIT || "60");
