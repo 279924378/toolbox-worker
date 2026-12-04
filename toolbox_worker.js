@@ -36,7 +36,7 @@ function qs(u) {
 function b64decodeText(s) {
   const bin = atob(s.replace(/\s+/g, ""));
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(bytes);
 }
 
 // base64 decode tolerant of url-safe alphabet and missing padding
