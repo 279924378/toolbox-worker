@@ -10,18 +10,12 @@
 //   front nodes  <- your own subscription (env FRONT_SUB)
 //   relay nodes  <- VPNGate public list (https://www.vpngate.net/api/iphone/)
 //
-//   v5 (2026-12-05, home-broadband tier): relay picks are ranked by
-//   effective speed (line speed discounted by measured ping, unknown ping
-//   demoted), capped harder per country, and split into a url-test fast
-//   tier (🏠 家宽优选) over fallback spares (🏠 家宽自动).
-//
 // Env vars:
 //   FRONT_SUB    your front subscription URL
 //   KEY          optional access key; when set, requests must carry ?key=<KEY>
 //   COUNTRIES    comma list, e.g. JP,KR,US (default: common set; "all" = no filter)
 //   FRONT_LIMIT  max front nodes (default 60)
 //   HOME_LIMIT   max relay nodes (default 40)
-//   HOME_TOP     fast-tier size for the url-test group (default 12)
 //   ECH          "on" = force ech-opts onto every TLS front node
 //                (default: off; ech-opts are only added when the original
 //                 link itself carries an ech parameter)
@@ -325,7 +319,7 @@ function parseOvpn(text) {
   };
 }
 
-async function fetchHomes(limit, countries, topN) {
+async function fetchHomes(limit, countries) {
   const resp = await fetch(LIST_API, {
     headers: { "User-Agent": "Mozilla/5.0" },
     cf: { cacheTtl: 600, cacheEverything: true },
@@ -371,8 +365,7 @@ async function fetchHomes(limit, countries, topN) {
 
   // drop listings whose measured ping is pathological (> 1000 ms): they are
   // usually stale or half-dead even when their line speed looks great.
-  // ping 99999 is the "unknown" sentinel above and is kept as a spare,
-  // but it never ranks into the fast tier (see below).
+  // ping 99999 is the "unknown" sentinel above and is kept.
   const alive = cands.filter((c) => c.ping >= 99999 || c.ping <= 1000);
 
   // country filter; if it leaves too few, fall back to the full list
@@ -381,45 +374,39 @@ async function fetchHomes(limit, countries, topN) {
     const filtered = alive.filter((c) => countries.includes(c.cc));
     if (filtered.length >= 10) pool = filtered;
   }
-  // rank by effective speed, not the raw advertised line speed: a 100 Mbps
-  // listing at 800 ms is slower in practice than a 30 Mbps one at 30 ms.
-  // eff = speed / (1 + ping/300); unknown ping counts as 1000 ms, so it
-  // sinks below every measured node instead of topping the list on speed.
-  // ties broken by score, then uptime, then ping.
-  const eff = (c) => c.speed / (1 + (c.ping >= 99999 ? 1000 : c.ping) / 300);
-  pool.sort((a, b) => (eff(b) - eff(a)) || (b.score - a.score) || (b.uptime - a.uptime) || (a.ping - b.ping));
+  // fastest first; ties broken by score, then uptime, then ping
+  pool.sort((a, b) => (b.speed - a.speed) || (b.score - a.score) || (b.uptime - a.uptime) || (a.ping - b.ping));
 
   // per-country cap so one country cannot monopolise the relay list (if a
-  // whole country's batch dies, the others still cover). First pass caps
-  // each country at CAP; the second pass may add up to 2*CAP per country
-  // but never more, so the cap is a real ceiling, not a suggestion the
-  // fill pass ignores. Fewer, spread-out nodes beat 40 nodes from one
-  // country when that country's batch goes dark.
+  // whole country's batch dies, the others still cover); a second pass
+  // fills any remaining slots ignoring the cap.
   let picked;
   if (!limit) {
     picked = pool;
   } else {
     picked = [];
-    const cap = Math.max(4, Math.ceil(limit / 5));
+    const cap = Math.max(5, Math.ceil(limit / 3));
     const perCc = {};
-    const take = (maxPerCc) => {
+    for (const c of pool) {
+      if (picked.length >= limit) break;
+      if ((perCc[c.cc] || 0) >= cap) continue;
+      perCc[c.cc] = (perCc[c.cc] || 0) + 1;
+      picked.push(c);
+    }
+    if (picked.length < limit) {
       for (const c of pool) {
         if (picked.length >= limit) break;
         if (picked.includes(c)) continue;
-        if ((perCc[c.cc] || 0) >= maxPerCc) continue;
-        perCc[c.cc] = (perCc[c.cc] || 0) + 1;
         picked.push(c);
       }
-    };
-    take(cap);
-    take(2 * cap);
+    }
   }
-  if (!picked.length) return { nodes: [], shared: null, top: [] };
+  if (!picked.length) return { nodes: [], shared: null };
   // cert sharing is only safe when one picked server carries the full set;
   // VPNGate servers share the same ca/cert/key, so any complete donor works.
   // Without a complete donor, skip the relay nodes instead of crashing.
   const donor = picked.find((c) => c.cfg.ca && c.cfg.cert && c.cfg.key);
-  if (!donor) return { nodes: [], shared: null, top: [] };
+  if (!donor) return { nodes: [], shared: null };
   const shared = { ca: donor.cfg.ca, cert: donor.cfg.cert, key: donor.cfg.key };
   const counters = {};
   const nodes = picked.map((c) => {
@@ -436,31 +423,11 @@ async function fetchHomes(limit, countries, topN) {
       auth: c.cfg.auth,
     };
   });
-  // fast tier for the url-test group: measured ping only, line speed at
-  // least 10 Mbps, in rank order. If the speed floor leaves the tier
-  // short, fill it from the next-best measured nodes; unknown-ping nodes
-  // stay in the fallback spares only. Names stay stable (no speed/ping
-  // baked in): mihomo keys per-node delay history by name, and renaming
-  // on every rebuild would wipe it.
-  const top = [];
-  const wantTop = Math.min(topN || 12, picked.length);
-  for (let i = 0; i < picked.length && top.length < wantTop; i++) {
-    const c = picked[i];
-    if (c.ping >= 99999 || c.speed < 10000000) continue;
-    top.push(nodes[i].name);
-  }
-  if (top.length < Math.min(wantTop, 4)) {
-    for (let i = 0; i < picked.length && top.length < wantTop; i++) {
-      const c = picked[i];
-      if (c.ping >= 99999 || top.includes(nodes[i].name)) continue;
-      top.push(nodes[i].name);
-    }
-  }
-  return { nodes, shared, top };
+  return { nodes, shared };
 }
 
 // ---------------------------------------------------------------- mihomo yaml build
-function buildYaml(front, homes, shared, top) {
+function buildYaml(front, homes, shared) {
   const out = [];
   out.push("# subscription (auto-built): front group first, then relay exits");
   out.push("# needs mihomo core >= 1.19.25; relay exits rotate automatically on failure");
@@ -508,19 +475,6 @@ function buildYaml(front, homes, shared, top) {
   out.push("    proxies:");
   for (const p of front) out.push(`      - "${p.name}"`);
   out.push("");
-  // fast tier: url-test measures real delay through the front chain every
-  // 5 minutes and keeps the quickest; only the top tier is probed this
-  // often, so the check load stays bounded (12 nodes, not 40).
-  if (top && top.length) {
-    out.push('  - name: "🏠 家宽优选"');
-    out.push("    type: url-test");
-    out.push("    url: https://www.gstatic.com/generate_204");
-    out.push("    interval: 300");
-    out.push("    tolerance: 100");
-    out.push("    proxies:");
-    for (const n of top) out.push(`      - "${n}"`);
-    out.push("");
-  }
   out.push('  - name: "🏠 家宽自动"');
   out.push("    type: fallback");
   out.push("    url: https://www.gstatic.com/generate_204");
@@ -537,7 +491,6 @@ function buildYaml(front, homes, shared, top) {
   out.push(`  - name: "${SELECT_GROUP}"`);
   out.push("    type: select");
   out.push("    proxies:");
-  if (top && top.length) out.push('      - "🏠 家宽优选"');
   out.push('      - "🏠 家宽自动"');
   out.push('      - "🏠 家宽节点"');
   out.push(`      - "${FRONT_GROUP}"`);
@@ -680,7 +633,6 @@ const fpParts = [
   "f=" + (url.searchParams.get("front") || env.FRONT_SUB || DEFAULT_FRONT_SUB),
   "fl=" + (url.searchParams.get("front_limit") || env.FRONT_LIMIT || "60"),
   "hl=" + (url.searchParams.get("home_limit") || env.HOME_LIMIT || "40"),
-  "ht=" + (url.searchParams.get("home_top") || env.HOME_TOP || "12"),
   "cc=" + (url.searchParams.get("countries") || env.COUNTRIES || DEFAULT_COUNTRIES).trim().toUpperCase(),
   "ech=" + (/^on$/i.test(String(env.ECH || "").trim()) ? "on" : "off"),
     ];
@@ -700,12 +652,11 @@ const fpParts = [
         body = JSON.stringify(buildSingbox(front), null, 2);
       } else {
         const homeLimit = parseInt(url.searchParams.get("home_limit") || env.HOME_LIMIT || "40");
-        const homeTop = parseInt(url.searchParams.get("home_top") || env.HOME_TOP || "12");
         const ccParam = (url.searchParams.get("countries") || env.COUNTRIES || DEFAULT_COUNTRIES).trim();
         const countries = /^all$/i.test(ccParam) ? [] : ccParam.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
-        const { nodes: homes, shared, top } = await fetchHomes(homeLimit, countries, homeTop);
+        const { nodes: homes, shared } = await fetchHomes(homeLimit, countries);
         if (!homes.length) throw new Error("relay list temporarily unavailable");
-        body = buildYaml(front, homes, shared, top);
+        body = buildYaml(front, homes, shared);
       }
 
       // keep a last-good copy for fallback
