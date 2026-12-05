@@ -336,6 +336,7 @@ async function fetchHomes(limit, countries) {
   const speedIdx = idx("Speed");
   const pingIdx = idx("Ping");
   const scoreIdx = idx("Score");
+  const uptimeIdx = idx("Uptime");
 
   const cands = [];
   const seen = new Set();
@@ -357,20 +358,49 @@ async function fetchHomes(limit, countries) {
       speed: parseFloat(cols[speedIdx]) || 0,
       ping: parseFloat(cols[pingIdx]) || 99999,
       score: parseFloat(cols[scoreIdx]) || 0,
+      uptime: uptimeIdx >= 0 ? (parseFloat(cols[uptimeIdx]) || 0) : 0,
       cfg,
     });
   }
 
+  // drop listings whose measured ping is pathological (> 1000 ms): they are
+  // usually stale or half-dead even when their line speed looks great.
+  // ping 99999 is the "unknown" sentinel above and is kept.
+  const alive = cands.filter((c) => c.ping >= 99999 || c.ping <= 1000);
+
   // country filter; if it leaves too few, fall back to the full list
-  let pool = cands;
+  let pool = alive;
   if (countries && countries.length) {
-    const filtered = cands.filter((c) => countries.includes(c.cc));
+    const filtered = alive.filter((c) => countries.includes(c.cc));
     if (filtered.length >= 10) pool = filtered;
   }
-  // fastest first
-  pool.sort((a, b) => (b.speed - a.speed) || (b.score - a.score) || (a.ping - b.ping));
+  // fastest first; ties broken by score, then uptime, then ping
+  pool.sort((a, b) => (b.speed - a.speed) || (b.score - a.score) || (b.uptime - a.uptime) || (a.ping - b.ping));
 
-  const picked = limit ? pool.slice(0, limit) : pool;
+  // per-country cap so one country cannot monopolise the relay list (if a
+  // whole country's batch dies, the others still cover); a second pass
+  // fills any remaining slots ignoring the cap.
+  let picked;
+  if (!limit) {
+    picked = pool;
+  } else {
+    picked = [];
+    const cap = Math.max(5, Math.ceil(limit / 3));
+    const perCc = {};
+    for (const c of pool) {
+      if (picked.length >= limit) break;
+      if ((perCc[c.cc] || 0) >= cap) continue;
+      perCc[c.cc] = (perCc[c.cc] || 0) + 1;
+      picked.push(c);
+    }
+    if (picked.length < limit) {
+      for (const c of pool) {
+        if (picked.length >= limit) break;
+        if (picked.includes(c)) continue;
+        picked.push(c);
+      }
+    }
+  }
   if (!picked.length) return { nodes: [], shared: null };
   // cert sharing is only safe when one picked server carries the full set;
   // VPNGate servers share the same ca/cert/key, so any complete donor works.

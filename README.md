@@ -57,7 +57,7 @@
 | `KEY` | 建议 | 空 | 订阅密钥，自己定一串随机字符（例如 16 位字母数字），记好。不设则任何人拿到 Worker 地址都能拉 |
 | `COUNTRIES` | 否 | `JP,KR,US,SG,TW,HK,GB,DE,FR,CA,AU` | 只取这些国家的家宽，逗号分隔；填 `all` 表示不过滤。过滤后不足 10 个时自动回退到全量列表 |
 | `FRONT_LIMIT` | 否 | `60` | 最多取多少个前置节点 |
-| `HOME_LIMIT` | 否 | `40` | 最多取多少个家宽节点（按速度排序取前 N 个） |
+| `HOME_LIMIT` | 否 | `40` | 最多取多少个家宽节点（先剔除实测 ping 超过 1000ms 的，再按速度排序取前 N 个，且每个国家最多占 1/3，防一家独大） |
 | `ECH` | 否 | 关 | 填 `on` 时强制给所有 TLS 前置节点加 `ech-opts`；不填则只有原链接自带 `ech` 参数时才加 |
 
 请求参数也可以临时覆盖：`?front=`、`?front_limit=`、`?home_limit=`、`?countries=`、`?format=`（`mihomo` / `singbox` / `links`）。
