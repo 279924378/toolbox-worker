@@ -1,5 +1,7 @@
 # toolbox 家宽订阅 Worker（优化 + 多客户端自适应版）
 
+> **English summary:** A Cloudflare Worker that builds one adaptive proxy subscription from two sources: your own front-node subscription (`FRONT_SUB`) and residential exits from the VPNGate public server list. The same `/sub` URL serves mihomo (full YAML with residential OpenVPN exits chained behind the front group), sing-box (JSON, front nodes only), or plain subscription links (base64) — picked by client User-Agent or `?format=`. Candidates with a measured ping over 1000 ms are dropped; the rest are ranked by speed, then score, then uptime, and a per-country cap (with a second fill pass) keeps any single country from dominating the list. A last-good cache, keyed per format and effective parameters, covers upstream outages.
+
 一个部署在 Cloudflare Workers 上的订阅拼装器。每次有人拉取订阅时，它现拉两份数据：
 
 - **前置节点**：你自己的订阅（环境变量 `FRONT_SUB`，链接格式），支持 `vless` / `trojan` / `vmess` / `ss` 链接，传输支持 ws / grpc / xhttp / tcp；
@@ -27,7 +29,7 @@
 其他设计：
 
 - 设了 `KEY` 后，所有格式都必须带对 `?key=` 才能拉取，否则返回 404；
-- 每次成功拼装都会留一份缓存兜底：万一某次拉不到前置订阅或 VPNGate 列表，会返回上一次的好配置（响应头带 `X-Fallback: last-good`），缓存按格式分开存，不会串味；
+- 每次成功拼装都会留一份缓存兜底：万一某次拉不到前置订阅或 VPNGate 列表，会返回上一次的好配置（响应头带 `X-Fallback: last-good`），缓存按格式 + 生效参数指纹分开存（v4），同一参数组合才复用，不会串味；
 - 前置节点名自动去重（重名加 `-2`、`-3` 后缀），避免 mihomo 因重名整份拒载；
 - ECH 默认跟随原链接：只有链接本身带 `ech` 参数才加 `ech-opts`；设环境变量 `ECH=on` 可强制给所有 TLS 前置节点加上。
 
